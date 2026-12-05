@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.net.DatagramPacket
 import java.net.HttpURLConnection
@@ -12,7 +14,7 @@ import java.net.InetSocketAddress
 import java.net.MulticastSocket
 import java.net.NetworkInterface
 import java.net.SocketTimeoutException
-import java.net.URL
+import java.net.URI
 
 /** UPnP device description gathered via SSDP. */
 data class UpnpInfo(
@@ -59,14 +61,17 @@ class SsdpScanner(
                     val p = DatagramPacket(buf, buf.size)
                     try {
                         socket.receive(p)
-                        val headers = parseHeaders(String(p.data, 0, p.length))
-                        responses.getOrPut(p.address.hostAddress ?: continue) { ArrayList() } += headers
+                        val source = p.address.hostAddress?.takeIf(Untrusted::isIpv4) ?: continue
+                        // Anyone on the LAN can flood us with fake replies: keep the bookkeeping bounded.
+                        val list = responses[source] ?: if (responses.size < MAX_HOSTS) ArrayList<Map<String, String>>().also { responses[source] = it } else continue
+                        if (list.size < MAX_REPLIES_PER_HOST) list += parseHeaders(String(p.data, 0, p.length))
                     } catch (_: SocketTimeoutException) {
                     }
                 }
             }
         }
 
+        val gate = Semaphore(MAX_PARALLEL_FETCHES)
         coroutineScope {
             responses.map { (ip, list) ->
                 async {
@@ -78,29 +83,36 @@ class SsdpScanner(
                         location = location,
                         searchTargets = list.mapNotNull { it["st"] }.toSet(),
                     )
-                    location?.let { describe(base, it) } ?: base
+                    location?.let { gate.withPermit { describe(base, it) } } ?: base
                 }
             }.awaitAll().associateBy { it.ip }
         }
     }
 
     private fun parseHeaders(text: String): Map<String, String> =
-        text.split("\r\n", "\n").drop(1).mapNotNull { line ->
+        text.split("\r\n", "\n").drop(1).take(40).mapNotNull { line ->
             val i = line.indexOf(':')
-            if (i <= 0) null else line.substring(0, i).trim().lowercase() to line.substring(i + 1).trim()
+            if (i <= 0 || i > 64) null else line.substring(0, i).trim().lowercase() to line.substring(i + 1).trim().take(512)
         }.toMap()
 
     private fun describe(base: UpnpInfo, location: String): UpnpInfo = runCatching {
-        val conn = (URL(location).openConnection() as HttpURLConnection).apply {
+        val url = safeLocation(location, base.ip) ?: return base
+        val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 1500
             readTimeout = 1500
+            instanceFollowRedirects = false
+            useCaches = false
             setRequestProperty("User-Agent", "Ping/1.0 UPnP/1.1")
         }
-        val xml = conn.inputStream.use { it.readBytes().take(64_000).toByteArray().decodeToString() }
-        conn.disconnect()
+        val xml = Untrusted.withDeadline(conn, 4000) {
+            if (conn.responseCode != 200) return base
+            conn.inputStream.use { Untrusted.readBounded(it, 64_000) }.decodeToString()
+        }
+        // Parsed with a narrow regex on purpose: no XML parser means no XXE / entity expansion.
         // The first <device> block is the root device.
-        fun tag(name: String) = Regex("<$name>\\s*([^<]+?)\\s*</$name>", RegexOption.IGNORE_CASE)
-            .find(xml)?.groupValues?.get(1)?.let(::xmlUnescape)?.takeIf { it.isNotBlank() }
+        // Linear-time pattern (no nested quantifiers), so a hostile document cannot cause catastrophic backtracking.
+        fun tag(name: String) = Regex("<$name>([^<]*)</$name>", RegexOption.IGNORE_CASE)
+            .find(xml)?.groupValues?.get(1)?.let(::xmlUnescape)?.let { Untrusted.text(it) }
         base.copy(
             friendlyName = tag("friendlyName"),
             manufacturer = tag("manufacturer"),
@@ -112,6 +124,25 @@ class SsdpScanner(
         )
     }.getOrDefault(base)
 
+    /**
+     * Only fetches the description from the device that sent the SSDP reply, over plain HTTP(S).
+     * A spoofed LOCATION could otherwise make the phone request arbitrary internet or LAN URLs (SSRF).
+     */
+    internal fun safeLocation(location: String, sourceIp: String): java.net.URL? = runCatching {
+        val uri = URI(location.trim())
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return null
+        if (uri.host != sourceIp || uri.rawUserInfo != null) return null
+        if (uri.port != -1 && uri.port !in 1..65535) return null
+        uri.toURL()
+    }.getOrNull()
+
     private fun xmlUnescape(s: String) = s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
         .replace("&quot;", "\"").replace("&apos;", "'")
+
+    companion object {
+        private const val MAX_HOSTS = 256
+        private const val MAX_REPLIES_PER_HOST = 16
+        private const val MAX_PARALLEL_FETCHES = 8
+    }
 }

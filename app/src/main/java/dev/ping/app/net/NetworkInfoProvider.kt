@@ -105,7 +105,8 @@ data class Subnet(val network: Int, val prefix: Int) {
         return (first..last).map { intToIp(it) }
     }
 
-    fun contains(ip: String): Boolean = (ipToInt(ip) and mask) == network
+    /** False for anything that is not a well-formed IPv4 address (names announced by devices are untrusted). */
+    fun contains(ip: String): Boolean = dev.ping.app.net.scan.Untrusted.isIpv4(ip) && (ipToInt(ip) and mask) == network
 
     companion object {
         fun of(ip: String, prefix: Int): Subnet {
