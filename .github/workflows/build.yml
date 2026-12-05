@@ -29,8 +29,14 @@ jobs:
       # Release signing key. If the repository has the PING_KEYSTORE_BASE64 / PING_KEYSTORE_PASSWORD /
       # PING_KEY_ALIAS / PING_KEY_PASSWORD secrets, that key is used (same key for every release).
       # Otherwise a random key is generated for this run only; it is never stored or printed.
+      - name: Release version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else echo "tag=v$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)" >> "$GITHUB_OUTPUT"; fi
+
       - name: Prepare signing key
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
         env:
           KEYSTORE_B64: ${{ secrets.PING_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.PING_KEYSTORE_PASSWORD }}
@@ -75,12 +81,13 @@ jobs:
           path: dist/*.apk
 
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]'))
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$GITHUB_REF_NAME" dist/ping.apk \
-            --title "Ping $GITHUB_REF_NAME" \
+          gh release create "${{ steps.version.outputs.tag }}" dist/ping.apk \
+            --target "$GITHUB_SHA" \
+            --title "Ping ${{ steps.version.outputs.tag }}" \
             --notes "Download **ping.apk** and open it on your Android phone (Android 8.0 or newer). The APK is signed with a private release key." \
             --latest

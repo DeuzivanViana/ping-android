@@ -92,7 +92,17 @@ class SpeedTester(
                 _state.update { it.copy(phase = SpeedPhase.IDLE, currentMbps = 0.0) }
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(phase = SpeedPhase.ERROR, error = e.message ?: "Speed test failed", currentMbps = 0.0) }
+                _state.update {
+                    it.copy(
+                        phase = SpeedPhase.ERROR,
+                        error = when (e) {
+                            is java.net.SocketTimeoutException -> "The connection timed out. Try again."
+                            is java.net.UnknownHostException -> "No internet connection."
+                            else -> e.message ?: "Speed test failed"
+                        },
+                        currentMbps = 0.0,
+                    )
+                }
             }
         }
     }
@@ -115,20 +125,27 @@ class SpeedTester(
         )
     }
 
+    /** Median round-trip of small requests. Individual timeouts are tolerated; only a fully failed run is an error. */
     private fun measureLatency(): Pair<Double, Double> {
         val samples = ArrayList<Double>()
+        var failures = 0
         repeat(14) { i ->
-            val start = System.nanoTime()
-            val conn = open("$BASE/__down?bytes=0")
-            conn.inputStream.use { it.readBytes() }
-            // Time-to-response minus nothing: keep-alive reuses the TLS connection after the first call.
-            val ms = (System.nanoTime() - start) / 1_000_000.0
-            if (i > 1) samples += ms
+            runCatching {
+                val start = System.nanoTime()
+                val conn = open("$BASE/__down?bytes=0")
+                conn.inputStream.use { it.readBytes() }
+                // Keep-alive reuses the TLS connection, so the first two (handshake) samples are skipped.
+                val ms = (System.nanoTime() - start) / 1_000_000.0
+                if (i > 1) samples += ms
+            }.onFailure { failures++ }
             _state.update { it.copy(progress = (i + 1) / 14f) }
+        }
+        if (samples.isEmpty()) {
+            throw IllegalStateException(if (failures > 0) "Could not reach the speed test server. Check your internet connection." else "No latency samples")
         }
         val sorted = samples.sorted()
         val median = sorted[sorted.size / 2]
-        val jitter = samples.zipWithNext { a, b -> abs(a - b) }.average()
+        val jitter = if (samples.size > 1) samples.zipWithNext { a, b -> abs(a - b) }.average() else 0.0
         return median to jitter
     }
 
@@ -221,8 +238,8 @@ class SpeedTester(
     }
 
     private fun open(url: String): HttpURLConnection = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 5000
-        readTimeout = 8000
+        connectTimeout = 8000
+        readTimeout = 15000
         useCaches = false
         setRequestProperty("User-Agent", "Ping-Android/1.0")
     }

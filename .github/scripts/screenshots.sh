@@ -51,12 +51,14 @@ open_screen() {
   adb shell am start -n $PKG/.MainActivity -e screen "$1" > /dev/null
 }
 
-adb shell am start -n $PKG/.MainActivity --ez demo true --ez speedtest true > /dev/null
-# Let the live charts fill up and the speed test finish.
-shot home 55
+adb shell am start -n $PKG/.MainActivity --ez demo true > /dev/null
+sleep 15
+# Start the (real) speed test in the background while the live charts fill up.
+adb shell am start -n $PKG/.MainActivity --ez speedtest true -e screen home > /dev/null
+shot home 50
 open_screen devices; shot devices 4
 open_screen device; shot device 4
-open_screen speed; shot speed 4
+open_screen speed; shot speed 8
 open_screen nerd; shot nerd 4
 adb shell am broadcast -a com.android.systemui.demo -e command exit > /dev/null
 ls -la "$OUT"
