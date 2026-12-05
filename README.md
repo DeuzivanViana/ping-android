@@ -65,6 +65,17 @@ Without them, each release gets a fresh random key and you need to uninstall the
 
 Scanning happens entirely on your local network. The only outside requests are to `speed.cloudflare.com` for the speed test and the public IP / ISP information on the Nerd screen. There are no ads, accounts, analytics or trackers.
 
+## Security
+
+Everything a device on the network announces about itself (mDNS names, UPnP descriptions, NetBIOS names, web page titles) is treated as untrusted input:
+
+- Text is stripped of control and invisible formatting characters (such as right-to-left overrides that can disguise a name) and capped in length before it is stored or shown.
+- UPnP descriptions are only fetched from the device that announced them, over plain HTTP(S), without following redirects. They are read with a narrow pattern, not an XML parser, so XXE-style attacks do not apply.
+- Every network read has a size limit and a total time limit, and the number of replies kept from mDNS and SSDP is bounded, so a hostile device cannot freeze a scan or exhaust memory.
+- Scan history is excluded from cloud backups and device-to-device transfers.
+
+Device identification is best effort: any device on your Wi-Fi can claim any name over mDNS or UPnP, so a name alone is not proof of what a device is.
+
 ## Building
 
 Requirements: JDK 17 and the Android SDK (API 35).

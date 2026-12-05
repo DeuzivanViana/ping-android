@@ -53,7 +53,7 @@ object Dns {
         val ns = r.u16()
         val ar = r.u16()
         repeat(qd) { r.name(); r.u16(); r.u16() }
-        val records = ArrayList<Record>(an + ns + ar)
+        val records = ArrayList<Record>(minOf(an + ns + ar, 64))
         repeat(an + ns + ar) {
             val name = r.name()
             val type = r.u16()
@@ -67,8 +67,10 @@ object Dns {
                 TYPE_A -> if (rdLen == 4) A((0 until 4).joinToString(".") { (r.u8()).toString() }) else Other(type)
                 TYPE_TXT -> {
                     val entries = ArrayList<String>()
-                    while (r.pos < start + rdLen) {
+                    val end = minOf(start + rdLen, length)
+                    while (r.pos < end && entries.size < 64) {
                         val len = r.u8()
+                        if (r.pos + len > end) break
                         if (len > 0) entries += String(buf, r.pos, len, Charsets.UTF_8)
                         r.pos += len
                     }
@@ -114,6 +116,7 @@ object Dns {
             var p = pos
             var jumped = false
             var jumps = 0
+            var nameBytes = 0
             while (true) {
                 if (p >= length) throw IndexOutOfBoundsException()
                 val len = buf[p].toInt() and 0xFF
@@ -132,6 +135,10 @@ object Dns {
                     }
                     else -> {
                         if (p + 1 + len > length) throw IndexOutOfBoundsException()
+                        // RFC 1035 caps a name at 255 bytes; compression pointers could otherwise build
+                        // multi-kilobyte names out of one small packet.
+                        nameBytes += len + 1
+                        if (nameBytes > 255) throw IllegalStateException("Name too long")
                         labels += String(buf, p + 1, len, Charsets.UTF_8)
                         p += 1 + len
                     }

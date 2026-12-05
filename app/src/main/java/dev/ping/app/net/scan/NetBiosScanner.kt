@@ -24,7 +24,10 @@ object NetBiosScanner {
             req[45] = 0
             req[47] = 0x21 // NBSTAT
             req[49] = 0x01 // IN
-            socket.send(DatagramPacket(req, req.size, InetAddress.getByName(ip), 137))
+            // Connected socket: the kernel drops replies from any other host, so a neighbour cannot answer
+            // on behalf of this IP (and plant a fake name or MAC address).
+            socket.connect(InetAddress.getByName(ip), 137)
+            socket.send(DatagramPacket(req, req.size))
             val buf = ByteArray(1024)
             val p = DatagramPacket(buf, buf.size)
             socket.receive(p)
@@ -41,7 +44,7 @@ object NetBiosScanner {
         var server = false
         repeat(count) {
             if (off + 18 > len) return@repeat
-            val n = String(buf, off, 15, Charsets.US_ASCII).trim { it <= ' ' }
+            val n = String(buf, off, 15, Charsets.US_ASCII).filter { it in ' '..'~' }.trim()
             val suffix = buf[off + 15].toInt() and 0xFF
             val flags = ((buf[off + 16].toInt() and 0xFF) shl 8) or (buf[off + 17].toInt() and 0xFF)
             val isGroup = flags and 0x8000 != 0

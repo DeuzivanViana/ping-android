@@ -47,7 +47,9 @@ class MainActivity : ComponentActivity() {
                 DemoData.seed(container.repository, container.networkInfo.snapshot())
             }
         }
-        if (intent.getBooleanExtra("speedtest", false)) container.speedTester.start()
-        intent.getStringExtra("screen")?.let { requestedScreen.value = it }
+        // The activity is exported (it is the launcher), so any app could send these extras. Starting a
+        // speed test downloads data, so that hook only exists in debug builds (used for screenshots).
+        if (BuildConfig.DEBUG && intent.getBooleanExtra("speedtest", false)) container.speedTester.start()
+        intent.getStringExtra("screen")?.takeIf { it.length <= 16 }?.let { requestedScreen.value = it }
     }
 }

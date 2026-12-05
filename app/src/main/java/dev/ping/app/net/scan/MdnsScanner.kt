@@ -48,6 +48,7 @@ class MdnsScanner(
         }.getOrElse { return@withContext emptyMap() }
 
         val packets = ArrayList<Packet>()
+        var recordCount = 0
         val deadline = System.currentTimeMillis() + durationMs
 
         try {
@@ -59,8 +60,13 @@ class MdnsScanner(
                         try {
                             socket.receive(p)
                             val records = Dns.parse(p.data, p.length)
-                            if (records.isNotEmpty()) synchronized(packets) {
-                                packets += Packet(p.address.hostAddress ?: "", records)
+                            val source = p.address.hostAddress?.takeIf(Untrusted::isIpv4)
+                            // Bounded so a device flooding fake answers cannot exhaust memory.
+                            if (records.isNotEmpty() && source != null) synchronized(packets) {
+                                if (packets.size < MAX_PACKETS && recordCount + records.size <= MAX_RECORDS) {
+                                    packets += Packet(source, records)
+                                    recordCount += records.size
+                                }
                             }
                         } catch (_: SocketTimeoutException) {
                         } catch (_: Exception) {
@@ -125,7 +131,8 @@ class MdnsScanner(
 
     private fun assemble(packets: List<Packet>): Map<String, MdnsHost> {
         val hosts = HashMap<String, MdnsHost>()
-        fun host(ip: String) = hosts.getOrPut(ip) { MdnsHost(ip) }
+        fun host(ip: String): MdnsHost? =
+            hosts[ip] ?: if (hosts.size < MAX_HOSTS && Untrusted.isIpv4(ip)) MdnsHost(ip).also { hosts[ip] = it } else null
 
         val aRecords = HashMap<String, String>() // hostname -> ip
         val srv = HashMap<String, Pair<Dns.Srv, String>>() // instance -> (srv, source)
@@ -140,7 +147,8 @@ class MdnsScanner(
                 is Dns.Ptr -> {
                     if (r.name.endsWith(".in-addr.arpa", true)) {
                         val ip = r.name.substringBefore(".in-addr", "").split('.').reversed().joinToString(".")
-                        if (ip.count { it == '.' } == 3) host(ip).hostnames += cleanHost(d.target)
+                        // The name is attacker controlled: only accept a well-formed IPv4 address.
+                        if (Untrusted.isIpv4(ip)) host(ip)?.hostnames?.addBounded(cleanHost(d.target))
                     } else if (!r.name.equals(SERVICES_META, true)) {
                         instanceSource.putIfAbsent(d.target.lowercase(), p.source)
                     }
@@ -148,31 +156,39 @@ class MdnsScanner(
                 else -> Unit
             }
         }
-        aRecords.forEach { (name, ip) -> host(ip).hostnames += cleanHost(name) }
+        aRecords.forEach { (name, ip) -> host(ip)?.hostnames?.addBounded(cleanHost(name)) }
+
+        // Original-case spelling of each instance, computed once (was a full rescan per instance).
+        val originalCase = HashMap<String, String>()
+        for (p in packets) for (r in p.records) (r.data as? Dns.Ptr)?.target?.let { originalCase.putIfAbsent(it.lowercase(), it) }
 
         val allInstances = instanceSource.keys + srv.keys + txt.keys.filter { it.contains("._") }
         for (instance in allInstances) {
             val s = srv[instance]
             val ip = s?.first?.target?.lowercase()?.let { aRecords[it] }
                 ?: s?.second ?: instanceSource[instance] ?: txt[instance]?.second ?: continue
-            if (ip.isBlank() || ip.contains(':')) continue
-            val h = host(ip)
+            val h = host(ip) ?: continue
             val typeStart = instance.indexOf("._")
             if (typeStart > 0) {
-                h.serviceTypes += instance.substring(typeStart + 1).removeSuffix(".local")
-                h.instanceNames += unescape(instance.substring(0, typeStart).let { orig ->
-                    // keep original case from the record if available
-                    packets.asSequence().flatMap { it.records }.mapNotNull { (it.data as? Dns.Ptr)?.target }
-                        .firstOrNull { it.equals(instance, true) }?.substring(0, typeStart) ?: orig
-                })
+                h.serviceTypes.addBounded(instance.substring(typeStart + 1).removeSuffix(".local"))
+                // keep original case from the record if available
+                val orig = originalCase[instance]?.takeIf { it.length == instance.length }?.substring(0, typeStart)
+                    ?: instance.substring(0, typeStart)
+                h.instanceNames.addBounded(unescape(orig))
             }
             s?.let {
-                h.ports += it.first.port
-                h.hostnames += cleanHost(it.first.target)
+                if (h.ports.size < MAX_PER_HOST) h.ports += it.first.port
+                h.hostnames.addBounded(cleanHost(it.first.target))
             }
-            txt[instance]?.first?.toMap()?.forEach { (k, v) -> if (v.isNotBlank()) h.txt.putIfAbsent(k, v) }
+            txt[instance]?.first?.toMap()?.forEach { (k, v) ->
+                if (v.isNotBlank() && h.txt.size < MAX_PER_HOST) h.txt.putIfAbsent(k.take(64), v.take(256))
+            }
         }
         return hosts
+    }
+
+    private fun MutableSet<String>.addBounded(value: String) {
+        if (size < MAX_PER_HOST && value.isNotBlank()) add(value)
     }
 
     private fun cleanHost(name: String) = name.trimEnd('.').removeSuffix(".local")
@@ -181,6 +197,10 @@ class MdnsScanner(
 
     companion object {
         const val SERVICES_META = "_services._dns-sd._udp.local"
+        private const val MAX_PACKETS = 2000
+        private const val MAX_RECORDS = 20_000
+        private const val MAX_HOSTS = 512
+        private const val MAX_PER_HOST = 32
 
         val KNOWN_SERVICES = listOf(
             "_googlecast._tcp.local", "_airplay._tcp.local", "_raop._tcp.local", "_companion-link._tcp.local",

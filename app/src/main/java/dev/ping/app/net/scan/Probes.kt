@@ -76,29 +76,24 @@ object Probes {
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 1200
             readTimeout = 1500
-            instanceFollowRedirects = true
+            // Never follow a device's redirect: it could point the phone at any host on the internet.
+            instanceFollowRedirects = false
+            useCaches = false
             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) Ping/1.0")
         }
-        try {
+        Untrusted.withDeadline(conn, 5000) {
             val code = conn.responseCode
-            val server = conn.getHeaderField("Server")
-            val realm = conn.getHeaderField("WWW-Authenticate")?.let { Regex("realm=\"([^\"]+)\"").find(it)?.groupValues?.get(1) }
+            val server = Untrusted.text(conn.getHeaderField("Server"))
+            val realm = conn.getHeaderField("WWW-Authenticate")?.take(512)
+                ?.let { Regex("realm=\"([^\"]{1,200})\"").find(it)?.groupValues?.get(1) }?.let { Untrusted.text(it) }
             val body = runCatching {
                 (if (code >= 400) conn.errorStream else conn.inputStream)?.use { s ->
-                    val bytes = ByteArray(16_384)
-                    var total = 0
-                    while (total < bytes.size) {
-                        val n = s.read(bytes, total, bytes.size - total)
-                        if (n <= 0) break
-                        total += n
-                    }
-                    String(bytes, 0, total, Charsets.UTF_8)
+                    String(Untrusted.readBounded(s, 16_384), Charsets.UTF_8)
                 }
             }.getOrNull().orEmpty()
-            val title = Regex("<title[^>]*>\\s*([^<]{1,80}?)\\s*</title>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)
+            val title = Regex("<title[^>]{0,200}>([^<]{1,400})</title>", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)
+                ?.let { Untrusted.text(it, 80) }
             HttpInfo(server, title, realm).takeIf { server != null || title != null || realm != null }
-        } finally {
-            conn.disconnect()
         }
     }.getOrNull()
 }
