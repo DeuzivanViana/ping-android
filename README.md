@@ -77,7 +77,7 @@ Requirements: JDK 17 and the Android SDK (API 35).
 The release build is minified. It is signed with the keystore given by the `PING_KEYSTORE`, `PING_KEYSTORE_PASSWORD`,
 `PING_KEY_ALIAS` and `PING_KEY_PASSWORD` environment variables, or with the debug key when they are not set.
 
-Pushing a tag such as `v1.0.1` builds, signs and publishes a release. Screenshots are regenerated on an emulator by the
+Pushing a tag such as `v1.0.1`, or a commit to `main` whose message contains `[release]` (the version comes from `versionName`), builds, signs and publishes a release. Screenshots are regenerated on an emulator by the
 `Screenshots` workflow (run it manually, or put `[screenshots]` in a commit message).
 
 ## Tech stack
