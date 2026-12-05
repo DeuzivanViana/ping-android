@@ -4,11 +4,24 @@
 
 The interface is fully monochrome: black, greys and white, nothing else.
 
+<p align="center">
+  <img src="docs/screenshots/home.png" width="19%" alt="Network dashboard" />
+  <img src="docs/screenshots/devices.png" width="19%" alt="Device list" />
+  <img src="docs/screenshots/device.png" width="19%" alt="Device details" />
+  <img src="docs/screenshots/speed.png" width="19%" alt="Speed test" />
+  <img src="docs/screenshots/nerd.png" width="19%" alt="Stats for nerds" />
+</p>
+<p align="center"><sub>Taken on an Android emulator with sample devices (an emulator's virtual network is empty). Speed test and live charts are real.</sub></p>
+
 ## Download
 
-Every push to `main` is built by GitHub Actions. Grab `ping.apk` from the
-[latest release](../../releases/tag/latest) and install it on your phone (Android 8.0 or newer).
+Get **`ping.apk`** from the [latest release](../../releases/latest) and open it on your phone (Android 8.0 or newer).
 You may need to allow "Install unknown apps" for your browser or file manager.
+
+Releases are signed with a private release key that is generated and used only inside GitHub Actions.
+To keep the same key across releases (so updates install over the previous version), add these repository
+secrets once: `PING_KEYSTORE_BASE64` (your keystore, base64), `PING_KEYSTORE_PASSWORD`, `PING_KEY_ALIAS`, `PING_KEY_PASSWORD`.
+Without them, each release gets a fresh random key and you need to uninstall the old version before installing a new one.
 
 ## Features
 
@@ -61,7 +74,11 @@ Requirements: JDK 17 and the Android SDK (API 35).
 ./gradlew assembleDebug       # app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The release build is minified and, for convenience, signed with the debug key. Configure your own signing key before publishing it anywhere.
+The release build is minified. It is signed with the keystore given by the `PING_KEYSTORE`, `PING_KEYSTORE_PASSWORD`,
+`PING_KEY_ALIAS` and `PING_KEY_PASSWORD` environment variables, or with the debug key when they are not set.
+
+Pushing a tag such as `v1.0.1` builds, signs and publishes a release. Screenshots are regenerated on an emulator by the
+`Screenshots` workflow (run it manually, or put `[screenshots]` in a commit message).
 
 ## Tech stack
 

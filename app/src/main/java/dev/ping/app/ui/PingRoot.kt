@@ -56,7 +56,7 @@ private enum class Tab(val route: String, val label: String, val icon: ImageVect
 }
 
 @Composable
-fun PingRoot() {
+fun PingRoot(requestedScreen: String? = null, onScreenHandled: () -> Unit = {}) {
     val context = LocalContext.current
     val nav = rememberNavController()
     val networkVm: NetworkViewModel = viewModel()
@@ -77,6 +77,23 @@ fun PingRoot() {
     // Live samples only flow while the app is visible.
     val live by networkVm.live.collectAsStateWithLifecycle()
     LaunchedEffect(live) { networkVm.onLiveWifi(live.wifi, isPlaceholder = live.rxBps.isEmpty() && !live.wifi.connected) }
+
+    // Deep link: "home", "devices", "speed", "nerd" or "device" (opens the first online device).
+    val knownDevices by networkVm.devices.collectAsStateWithLifecycle()
+    LaunchedEffect(requestedScreen, knownDevices.isNotEmpty()) {
+        val screen = requestedScreen ?: return@LaunchedEffect
+        if (screen == "device") {
+            val target = knownDevices.firstOrNull { it.isOnline && !it.isSelf && !it.isGateway } ?: knownDevices.firstOrNull() ?: return@LaunchedEffect
+            nav.navigate("device/${Uri.encode(target.id)}")
+            onScreenHandled()
+        } else Tab.entries.firstOrNull { it.route == screen }?.let { tab ->
+            nav.navigate(tab.route) {
+                popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+            }
+            onScreenHandled()
+        }
+    }
 
     val backStack by nav.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route

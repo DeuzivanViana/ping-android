@@ -17,14 +17,26 @@ android {
         versionName = "1.0.0"
     }
 
+    // Release signing: uses the keystore described by these environment variables (set by CI).
+    // Without them the release build falls back to the debug key, for local testing only.
+    val releaseKeystore = System.getenv("PING_KEYSTORE")
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("PING_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PING_KEY_ALIAS")
+                keyPassword = System.getenv("PING_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the debug key so the CI-built release APK is installable.
-            // Replace with your own signing config before publishing to a store.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {
@@ -36,6 +48,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
